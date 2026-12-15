@@ -1,0 +1,11 @@
+import { FancyButton } from "button.slint";
+import { VerticalBox, Slider } from "std-widgets.slint";
+
+export component Demo inherits Window {
+    VerticalBox {
+        Text { text: "Hello from a PR preview"; font-size: 20px; }
+        slider := Slider { value: 42; }
+        Text { text: "Value: " + round(slider.value); }
+        FancyButton { text: "Press"; }
+    }
+}
