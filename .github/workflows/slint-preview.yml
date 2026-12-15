@@ -56,14 +56,19 @@ jobs:
           npx --prefix "$RUNNER_TEMP/pw" playwright install --with-deps chromium --only-shell
           cp .github/slint-preview/snapshot.mjs "$RUNNER_TEMP/pw/"
           node "$RUNNER_TEMP/pw/snapshot.mjs" "$RUNNER_TEMP/live.html" "$RUNNER_TEMP/snapshots.json"
-          node .github/slint-preview/build.mjs --base "${{ github.event.pull_request.base.sha }}" \
-            --head "${{ github.event.pull_request.head.sha }}" --interpreter "$RUNNER_TEMP/interpreter" \
-            --snapshots "$RUNNER_TEMP/snapshots.json" --out "$RUNNER_TEMP/slint-preview.html"
+          build() {
+            node .github/slint-preview/build.mjs --base "${{ github.event.pull_request.base.sha }}" \
+              --head "${{ github.event.pull_request.head.sha }}" --snapshots "$RUNNER_TEMP/snapshots.json" "$@"
+          }
+          build --interpreter "$RUNNER_TEMP/interpreter" --out "$RUNNER_TEMP/slint-preview-inlined.html"
+          build --interpreter-url "https://releases.slint.dev/$SLINT_VERSION/wasm-interpreter" --out "$RUNNER_TEMP/slint-preview.html"
+          echo "Check that the page loading the interpreter from releases.slint.dev renders outside GitHub:"
+          node "$RUNNER_TEMP/pw/snapshot.mjs" "$RUNNER_TEMP/slint-preview.html" "$RUNNER_TEMP/remote-check.json" || echo "::warning::The page that loads the interpreter from releases.slint.dev did not finish."
 
       - uses: actions/upload-artifact@v4
         with:
           name: slint-preview
-          path: ${{ runner.temp }}/slint-preview.html
+          path: ${{ runner.temp }}/slint-preview*.html
 
       - name: Publish the pull request artifact
         env:
@@ -71,11 +76,15 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          node -e '
-            const fs = require("fs");
-            const body = fs.readFileSync(process.argv[1], "utf8");
-            fs.writeFileSync(process.argv[2], JSON.stringify({ type: "embedded_html", body, commit_oid: process.env.HEAD_SHA }));
-          ' "$RUNNER_TEMP/slint-preview.html" "$RUNNER_TEMP/request.json"
-          gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/artifacts/Slint%20preview" \
-            --input "$RUNNER_TEMP/request.json" --jq '"Published artifact \(.number)"'
+          publish() {
+            node -e '
+              const fs = require("fs");
+              const body = fs.readFileSync(process.argv[1], "utf8");
+              fs.writeFileSync(process.argv[2], JSON.stringify({ type: "embedded_html", body, commit_oid: process.env.HEAD_SHA }));
+            ' "$1" "$RUNNER_TEMP/request.json"
+            gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/artifacts/$2" \
+              --input "$RUNNER_TEMP/request.json" --jq '"Published artifact \(.number)"'
+          }
+          publish "$RUNNER_TEMP/slint-preview.html" "Slint%20preview"
+          publish "$RUNNER_TEMP/slint-preview-inlined.html" "Slint%20preview%20inlined"
           echo "https://github.com/$GITHUB_REPOSITORY/pull/$PR/artifacts" >> "$GITHUB_STEP_SUMMARY"

@@ -116,13 +116,19 @@ function showSnapshot(job, why) {
 
 let slint;
 try {
-    const glue = new TextDecoder().decode(bytes(document.getElementById("glue").textContent.trim()));
-    slint = await import(URL.createObjectURL(new Blob([glue], { type: "text/javascript" })));
-    say("Decompressing the interpreter…");
-    const gz = bytes(document.getElementById("wasm").textContent.trim());
-    const wasm = await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
-    say("Compiling the interpreter…");
-    await slint.default({ module_or_path: await WebAssembly.compile(wasm) });
+    if (data.interpreterUrl) {
+        say(`Loading the Slint interpreter from ${new URL(data.interpreterUrl).host}…`);
+        slint = await import(`${data.interpreterUrl}/slint_wasm_interpreter.js`);
+        await slint.default({ module_or_path: `${data.interpreterUrl}/slint_wasm_interpreter_bg.wasm` });
+    } else {
+        const glue = new TextDecoder().decode(bytes(document.getElementById("glue").textContent.trim()));
+        slint = await import(URL.createObjectURL(new Blob([glue], { type: "text/javascript" })));
+        say("Decompressing the interpreter…");
+        const gz = bytes(document.getElementById("wasm").textContent.trim());
+        const wasm = await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+        say("Compiling the interpreter…");
+        await slint.default({ module_or_path: await WebAssembly.compile(wasm) });
+    }
 } catch (e) {
     say(`The live preview can't run here: ${e}. Showing snapshots instead.`);
     for (const job of jobs) showSnapshot(job, "");

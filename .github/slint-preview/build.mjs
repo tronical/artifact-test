@@ -1,10 +1,12 @@
 // Builds one self-contained HTML page that renders the Slint components a pull request changes,
-// with Slint's wasm interpreter inlined, for publishing as a pull request artifact.
+// with Slint's wasm interpreter, for publishing as a pull request artifact.
 //
-//   node build.mjs --base <sha> --head <sha> --interpreter <dir> --out <file> [--snapshots <json>]
+//   node build.mjs --base <sha> --head <sha> --out <file> [--snapshots <json>]
+//                  (--interpreter-url <url> | --interpreter <dir>)
 //
 // An artifact is one UTF-8 document of at most 16 MiB and can't carry attached files,
-// so the wasm, the glue script and every source and image travel inside the page.
+// so every source and image travels inside the page. The interpreter is either loaded
+// at runtime from `--interpreter-url`, or inlined from `--interpreter` (about 3.5 MiB).
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
@@ -83,12 +85,14 @@ const truncated = previews.length > MAX_PREVIEWS;
 previews.splice(MAX_PREVIEWS);
 
 const dir = args.interpreter;
-const interpreter = JSON.parse(readFileSync(path.join(dir, "version.json"), "utf8"));
-const wasm = readFileSync(path.join(dir, "slint_wasm_interpreter_bg.wasm"));
-const glue = readFileSync(path.join(dir, "slint_wasm_interpreter.js"));
+const remote = args["interpreter-url"];
+const read = (name) => (remote ? Buffer.alloc(0) : readFileSync(path.join(dir, name)));
+const wasm = read("slint_wasm_interpreter_bg.wasm");
+const glue = read("slint_wasm_interpreter.js");
 
 const data = {
-    interpreter: interpreter.version,
+    interpreter: process.env.SLINT_VERSION ?? "",
+    interpreterUrl: remote ?? null,
     repository: process.env.GITHUB_REPOSITORY ?? "",
     base: mergeBase,
     head: args.head,
@@ -103,7 +107,7 @@ const json = (value) => JSON.stringify(value).replace(/</g, "\\u003c");
 const html = readFileSync(path.join(here, "template.html"), "utf8")
     .replace("@DATA@", () => json(data))
     .replace("@GLUE@", () => glue.toString("base64"))
-    .replace("@WASM@", () => gzipSync(wasm, { level: 9 }).toString("base64"));
+    .replace("@WASM@", () => (remote ? "" : gzipSync(wasm, { level: 9 }).toString("base64")));
 
 writeFileSync(args.out, html);
 const mib = (Buffer.byteLength(html) / 1024 / 1024).toFixed(2);
