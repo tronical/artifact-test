@@ -1,0 +1,81 @@
+name: Slint preview
+
+on:
+  pull_request:
+    paths: ["**/*.slint", ".github/slint-preview/**", ".github/workflows/slint-preview.yml"]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: slint-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  SLINT_VERSION: 1.19.1
+  WASM_SHA256: b8a956fb229e81cd15c63377d409f663e3e56e8b9251e79b0aa46372228056e5
+  GLUE_SHA256: ffe624dbbfc1efed3bce02fd2b74c776993b77e0a6e6e5caa4d403557394409e
+
+jobs:
+  preview:
+    # A fork's pull request gets a read-only token, which can't publish an artifact.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download the Slint wasm interpreter
+        run: |
+          dir="$RUNNER_TEMP/interpreter"
+          mkdir -p "$dir"
+          base="https://releases.slint.dev/$SLINT_VERSION/wasm-interpreter"
+          curl -fsSL -o "$dir/slint_wasm_interpreter_bg.wasm" "$base/slint_wasm_interpreter_bg.wasm"
+          curl -fsSL -o "$dir/slint_wasm_interpreter.js" "$base/slint_wasm_interpreter.js"
+          echo "$WASM_SHA256  $dir/slint_wasm_interpreter_bg.wasm" | sha256sum -c
+          echo "$GLUE_SHA256  $dir/slint_wasm_interpreter.js" | sha256sum -c
+          echo "{\"version\":\"$SLINT_VERSION\"}" > "$dir/version.json"
+
+      - name: Build the preview page
+        run: |
+          node .github/slint-preview/build.mjs --base "${{ github.event.pull_request.base.sha }}" \
+            --head "${{ github.event.pull_request.head.sha }}" --interpreter "$RUNNER_TEMP/interpreter" \
+            --out "$RUNNER_TEMP/live.html"
+
+      - name: Take snapshots for where the live preview can't run
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pw" --no-save --package-lock=false playwright@1.60.0
+          npx --prefix "$RUNNER_TEMP/pw" playwright install --with-deps chromium --only-shell
+          cp .github/slint-preview/snapshot.mjs "$RUNNER_TEMP/pw/"
+          node "$RUNNER_TEMP/pw/snapshot.mjs" "$RUNNER_TEMP/live.html" "$RUNNER_TEMP/snapshots.json"
+          node .github/slint-preview/build.mjs --base "${{ github.event.pull_request.base.sha }}" \
+            --head "${{ github.event.pull_request.head.sha }}" --interpreter "$RUNNER_TEMP/interpreter" \
+            --snapshots "$RUNNER_TEMP/snapshots.json" --out "$RUNNER_TEMP/slint-preview.html"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slint-preview
+          path: ${{ runner.temp }}/slint-preview.html
+
+      - name: Publish the pull request artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const body = fs.readFileSync(process.argv[1], "utf8");
+            fs.writeFileSync(process.argv[2], JSON.stringify({ type: "embedded_html", body, commit_oid: process.env.HEAD_SHA }));
+          ' "$RUNNER_TEMP/slint-preview.html" "$RUNNER_TEMP/request.json"
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/artifacts/Slint%20preview" \
+            --input "$RUNNER_TEMP/request.json" --jq '"Published artifact \(.number)"'
+          echo "https://github.com/$GITHUB_REPOSITORY/pull/$PR/artifacts" >> "$GITHUB_STEP_SUMMARY"
