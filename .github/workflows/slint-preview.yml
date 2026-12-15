@@ -58,12 +58,15 @@ jobs:
         run: |
           node .github/slint-preview/build.mjs --base "${{ github.event.pull_request.base.sha }}" \
             --head "${{ github.event.pull_request.head.sha }}" --interpreter "$RUNNER_TEMP/interpreter" \
-            --snapshots "$RUNNER_TEMP/snapshots.json" --out "$RUNNER_TEMP/slint-preview.html"
+            --snapshots "$RUNNER_TEMP/snapshots.json" --out "$RUNNER_TEMP/slint-preview.html" \
+            --links "$RUNNER_TEMP/slint-preview-links.md"
 
       - uses: actions/upload-artifact@v4
         with:
           name: slint-preview
-          path: ${{ runner.temp }}/*.html
+          path: |
+            ${{ runner.temp }}/*.html
+            ${{ runner.temp }}/*.md
 
       - name: Publish the pull request artifact
         env:
@@ -75,10 +78,11 @@ jobs:
             node -e '
               const fs = require("fs");
               const body = fs.readFileSync(process.argv[1], "utf8");
-              fs.writeFileSync(process.argv[2], JSON.stringify({ type: "embedded_html", body, commit_oid: process.env.HEAD_SHA }));
-            ' "$1" "$RUNNER_TEMP/request.json"
+              fs.writeFileSync(process.argv[2], JSON.stringify({ type: process.argv[3], body, commit_oid: process.env.HEAD_SHA }));
+            ' "$1" "$RUNNER_TEMP/request.json" "$3"
             gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/artifacts/$2" \
               --input "$RUNNER_TEMP/request.json" --jq '"Published artifact \(.number)"'
           }
-          publish "$RUNNER_TEMP/slint-preview.html" "Slint%20preview"
+          publish "$RUNNER_TEMP/slint-preview.html" "Slint%20preview" embedded_html
+          publish "$RUNNER_TEMP/slint-preview-links.md" "Slint%20live%20preview" generic
           echo "https://github.com/$GITHUB_REPOSITORY/pull/$PR/artifacts" >> "$GITHUB_STEP_SUMMARY"

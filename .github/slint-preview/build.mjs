@@ -104,6 +104,23 @@ const data = {
 
 const template = readFileSync(path.join(here, "template.html"), "utf8");
 const html = args.snapshots ? staticReport() : livePage();
+if (args.links) writeFileSync(args.links, linksReport());
+
+// A Markdown artifact, whose links GitHub renders as ordinary links.
+function linksReport() {
+    const raw = (sha, file) => `https://raw.githubusercontent.com/${data.repository}/${sha}/${file.split("/").map(encodeURIComponent).join("/")}`;
+    const pad = (sha, file) => `https://slintpad.com/?load_url=${encodeURIComponent(raw(sha, file))}`;
+    const files = [...new Map(data.previews.filter((p) => p.status !== "D").map((p) => [p.file, p])).values()];
+    const rows = files.map(({ file, status }) =>
+        `| \`${file}\` | ${status === "M" ? `[before](${pad(data.base, file)}) · ` : ""}[after](${pad(data.head, file)}) |`);
+    return `Open the changed \`.slint\` files live in SlintPad, at \`${data.head.slice(0, 7)}\`.
+SlintPad shows the last component a file exports.
+
+| File | SlintPad |
+| --- | --- |
+${rows.join("\n")}
+`;
+}
 
 // The page CI renders the components in, to take the snapshots.
 function livePage() {
@@ -122,7 +139,9 @@ function staticReport() {
     const style = template.match(/<style>[\s\S]*?<\/style>/)[0];
     const raw = (sha, file) => `https://raw.githubusercontent.com/${data.repository}/${sha}/${file.split("/").map(encodeURIComponent).join("/")}`;
     const pad = (sha, file) => `https://slintpad.com/?load_url=${encodeURIComponent(raw(sha, file))}`;
-    const link = (sha, file, text) => `<a href="${esc(pad(sha, file))}" target="_blank" rel="noopener">${esc(text)}</a>`;
+    // The viewer's sandbox doesn't follow links, so the URL is also there to copy.
+    const link = (sha, file, text) =>
+        `<a href="${esc(pad(sha, file))}" target="_blank" rel="noopener">${esc(text)}</a>: <code class="url">${esc(pad(sha, file))}</code>`;
     const cards = data.previews.map((preview, i) => {
         const label = { A: "added", M: "modified", D: "deleted" }[preview.status] ?? preview.status;
         const sides = !preview.component ? [] : preview.status === "M" ? ["base", "head"] : ["head"];
