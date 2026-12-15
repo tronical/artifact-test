@@ -1,5 +1,5 @@
 // Opens the built preview page in headless Chromium and saves a PNG of every rendered component,
-// so the published page can still show something where the live preview can't run.
+// and the compiler's errors for those that don't, for the published page.
 //
 //   node snapshot.mjs <page.html> <snapshots.json>
 import { createServer } from "node:http";
@@ -24,7 +24,11 @@ for (const canvas of await tab.locator("canvas[data-key]").all()) {
     const key = await canvas.getAttribute("data-key");
     snapshots[key] = `data:image/png;base64,${(await canvas.screenshot()).toString("base64")}`;
 }
+const errors = {};
+for (const pre of await tab.locator("pre.error[data-key]").all()) {
+    errors[await pre.getAttribute("data-key")] = await pre.textContent();
+}
 console.log(`${Object.keys(snapshots).length} snapshot(s); page status: ${await tab.locator("#status").textContent()}`);
-writeFileSync(out, JSON.stringify(snapshots));
+writeFileSync(out, JSON.stringify({ snapshots, errors }));
 await browser.close();
 server.close();

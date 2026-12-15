@@ -107,7 +107,9 @@ const source = (side, file) => {
 
 function showSnapshot(job, why) {
     const snapshot = data.snapshots[job.key];
-    job.target.append(el("pre", { className: "error", textContent: why }));
+    const pre = el("pre", { className: "error", textContent: why });
+    pre.dataset.key = job.key;
+    job.target.append(pre);
     if (snapshot) {
         job.target.append(el("p", { className: "note", textContent: "Snapshot taken when the page was built:" }),
             el("img", { className: "snapshot", src: snapshot, alt: `${job.preview.component}, ${job.side === "base" ? "before" : "after"}` }));

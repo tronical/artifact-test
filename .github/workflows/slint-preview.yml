@@ -44,31 +44,26 @@ jobs:
           echo "$GLUE_SHA256  $dir/slint_wasm_interpreter.js" | sha256sum -c
           echo "{\"version\":\"$SLINT_VERSION\"}" > "$dir/version.json"
 
-      - name: Build the preview page
+      - name: Render the components in headless Chromium
         run: |
           node .github/slint-preview/build.mjs --base "${{ github.event.pull_request.base.sha }}" \
             --head "${{ github.event.pull_request.head.sha }}" --interpreter "$RUNNER_TEMP/interpreter" \
             --out "$RUNNER_TEMP/live.html"
-
-      - name: Take snapshots for where the live preview can't run
-        run: |
           npm install --prefix "$RUNNER_TEMP/pw" --no-save --package-lock=false playwright@1.60.0
           npx --prefix "$RUNNER_TEMP/pw" playwright install --with-deps chromium --only-shell
           cp .github/slint-preview/snapshot.mjs "$RUNNER_TEMP/pw/"
           node "$RUNNER_TEMP/pw/snapshot.mjs" "$RUNNER_TEMP/live.html" "$RUNNER_TEMP/snapshots.json"
-          build() {
-            node .github/slint-preview/build.mjs --base "${{ github.event.pull_request.base.sha }}" \
-              --head "${{ github.event.pull_request.head.sha }}" --snapshots "$RUNNER_TEMP/snapshots.json" "$@"
-          }
-          build --interpreter "$RUNNER_TEMP/interpreter" --out "$RUNNER_TEMP/slint-preview-inlined.html"
-          build --interpreter-url "https://releases.slint.dev/$SLINT_VERSION/wasm-interpreter" --out "$RUNNER_TEMP/slint-preview.html"
-          echo "Check that the page loading the interpreter from releases.slint.dev renders outside GitHub:"
-          node "$RUNNER_TEMP/pw/snapshot.mjs" "$RUNNER_TEMP/slint-preview.html" "$RUNNER_TEMP/remote-check.json" || echo "::warning::The page that loads the interpreter from releases.slint.dev did not finish."
+
+      - name: Build the report
+        run: |
+          node .github/slint-preview/build.mjs --base "${{ github.event.pull_request.base.sha }}" \
+            --head "${{ github.event.pull_request.head.sha }}" --interpreter "$RUNNER_TEMP/interpreter" \
+            --snapshots "$RUNNER_TEMP/snapshots.json" --out "$RUNNER_TEMP/slint-preview.html"
 
       - uses: actions/upload-artifact@v4
         with:
           name: slint-preview
-          path: ${{ runner.temp }}/slint-preview*.html
+          path: ${{ runner.temp }}/*.html
 
       - name: Publish the pull request artifact
         env:
@@ -86,5 +81,4 @@ jobs:
               --input "$RUNNER_TEMP/request.json" --jq '"Published artifact \(.number)"'
           }
           publish "$RUNNER_TEMP/slint-preview.html" "Slint%20preview"
-          publish "$RUNNER_TEMP/slint-preview-inlined.html" "Slint%20preview%20inlined"
           echo "https://github.com/$GITHUB_REPOSITORY/pull/$PR/artifacts" >> "$GITHUB_STEP_SUMMARY"

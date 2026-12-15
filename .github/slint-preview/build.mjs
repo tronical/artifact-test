@@ -99,15 +99,56 @@ const data = {
     previews,
     truncated,
     trees: { base, head },
-    snapshots: args.snapshots ? JSON.parse(readFileSync(args.snapshots, "utf8")) : {},
+    ...(args.snapshots ? JSON.parse(readFileSync(args.snapshots, "utf8")) : { snapshots: {}, errors: {} }),
 };
 
-// `<` escaped so nothing in a source can close the script element it sits in.
-const json = (value) => JSON.stringify(value).replace(/</g, "\\u003c");
-const html = readFileSync(path.join(here, "template.html"), "utf8")
-    .replace("@DATA@", () => json(data))
-    .replace("@GLUE@", () => glue.toString("base64"))
-    .replace("@WASM@", () => (remote ? "" : gzipSync(wasm, { level: 9 }).toString("base64")));
+const template = readFileSync(path.join(here, "template.html"), "utf8");
+const html = args.snapshots ? staticReport() : livePage();
+
+// The page CI renders the components in, to take the snapshots.
+function livePage() {
+    // `<` escaped so nothing in a source can close the script element it sits in.
+    const json = (value) => JSON.stringify(value).replace(/</g, "\\u003c");
+    return template
+        .replace("@DATA@", () => json(data))
+        .replace("@GLUE@", () => glue.toString("base64"))
+        .replace("@WASM@", () => (remote ? "" : gzipSync(wasm, { level: 9 }).toString("base64")));
+}
+
+// The page that is published. GitHub's artifact sandbox runs no script, so it is the snapshots,
+// with a link to each file in SlintPad, which runs it live from the commit's raw files.
+function staticReport() {
+    const esc = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+    const style = template.match(/<style>[\s\S]*?<\/style>/)[0];
+    const raw = (sha, file) => `https://raw.githubusercontent.com/${data.repository}/${sha}/${file.split("/").map(encodeURIComponent).join("/")}`;
+    const pad = (sha, file) => `https://slintpad.com/?load_url=${encodeURIComponent(raw(sha, file))}`;
+    const link = (sha, file, text) => `<a href="${esc(pad(sha, file))}" target="_blank" rel="noopener">${esc(text)}</a>`;
+    const cards = data.previews.map((preview, i) => {
+        const label = { A: "added", M: "modified", D: "deleted" }[preview.status] ?? preview.status;
+        const sides = !preview.component ? [] : preview.status === "M" ? ["base", "head"] : ["head"];
+        const panes = sides.map((side) => {
+            const snapshot = data.snapshots[`${i}-${side}`];
+            const sha = side === "base" ? data.base : data.head;
+            const image = snapshot?.startsWith("data:image/png;base64,")
+                ? `<img class="snapshot" src="${snapshot}" alt="${esc(preview.component)}">`
+                : `<pre class="error">${esc(data.errors[`${i}-${side}`] ?? "Not rendered.")}</pre>`;
+            return `<div class="pane"><h3>${side === "base" ? "Before" : "After"}</h3>${image}
+                <p class="note">${link(sha, preview.file, "Open live in SlintPad")}</p></div>`;
+        });
+        const what = preview.component ? `<strong>${esc(preview.component)}</strong>`
+            : `<span class="note">${preview.status === "D" ? "file deleted" : "exports no component"}</span>`;
+        return `<section class="card"><header><span class="status ${preview.status}">${label}</span>
+            <code>${esc(preview.file)}</code>${what}</header>${panes.length ? `<div class="panes">${panes.join("")}</div>` : ""}</section>`;
+    });
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Slint preview</title>${style}</head><body>
+<h1>Slint preview</h1>
+<p class="meta">Components changed at <code>${data.head.slice(0, 7)}</code>, compared with <code>${data.base.slice(0, 7)}</code>,
+rendered in CI by the Slint ${esc(data.interpreter)} wasm interpreter. SlintPad shows the last component a file exports.</p>
+${cards.join("\n")}
+${data.truncated ? `<p class="note">More components changed than this page shows.</p>` : ""}
+</body></html>
+`;
+}
 
 writeFileSync(args.out, html);
 const mib = (Buffer.byteLength(html) / 1024 / 1024).toFixed(2);
