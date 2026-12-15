@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Slint preview</title>
+<style>
+    :root { color-scheme: light dark; --border: #d0d7de; --muted: #656d76; --bg: #f6f8fa; }
+    @media (prefers-color-scheme: dark) { :root { --border: #30363d; --muted: #8d96a0; --bg: #161b22; } }
+    body { font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 16px; }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    .meta { color: var(--muted); margin: 0 0 16px; }
+    code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .card { border: 1px solid var(--border); border-radius: 6px; margin-bottom: 16px; overflow: hidden; }
+    .card > header { background: var(--bg); border-bottom: 1px solid var(--border); padding: 8px 12px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+    .status { font-size: 12px; font-weight: 600; }
+    .status.A { color: #1a7f37; } .status.M { color: #9a6700; } .status.D { color: #cf222e; }
+    .panes { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+    .pane { padding: 12px; overflow: auto; }
+    .pane + .pane { border-left: 1px solid var(--border); }
+    .pane h3 { font-size: 12px; text-transform: uppercase; color: var(--muted); margin: 0 0 8px; }
+    canvas { display: block; outline: none; }
+    pre.error { color: #cf222e; white-space: pre-wrap; margin: 0; font-size: 12px; }
+    .note { color: var(--muted); font-size: 12px; }
+    #status { margin-bottom: 16px; }
+    img.snapshot { display: block; max-width: 100%; }
+    code.url { display: block; word-break: break-all; user-select: all; margin-top: 4px; }
+</style>
+</head>
+<body>
+<h1>Slint preview</h1>
+<p class="meta" id="meta"></p>
+<div id="status">Loading the Slint interpreter…</div>
+<main id="previews"></main>
+
+<script type="application/json" id="data">@DATA@</script>
+<script type="text/plain" id="glue">@GLUE@</script>
+<script type="text/plain" id="wasm">@WASM@</script>
+<script type="module">
+const data = JSON.parse(document.getElementById("data").textContent);
+const status = document.getElementById("status");
+const ORIGIN = "https://slint-preview.invalid/";
+const say = (text) => { status.textContent = text; };
+const el = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; };
+const bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+
+document.getElementById("meta").innerHTML = "";
+document.getElementById("meta").append(
+    "Changed components at ", el("code", { textContent: data.head.slice(0, 7) }),
+    ", compared with ", el("code", { textContent: data.base.slice(0, 7) }),
+    `. Rendered live by the Slint ${data.interpreter} wasm interpreter.`,
+);
+
+// One card per previewed component, with a pane for each side that has it.
+const jobs = [];
+const main = document.getElementById("previews");
+data.previews.forEach((preview, i) => {
+    const label = { A: "added", M: "modified", D: "deleted" }[preview.status] ?? preview.status;
+    const card = el("section", { className: "card" },
+        el("header", {},
+            el("span", { className: `status ${preview.status}`, textContent: label }),
+            el("code", { textContent: preview.file }),
+            preview.component ? el("strong", { textContent: preview.component }) : el("span", { className: "note", textContent: preview.status === "D" ? "file deleted" : "exports no component" }),
+        ));
+    if (preview.component) {
+        const panes = el("div", { className: "panes" });
+        const sides = preview.status === "M" ? ["base", "head"] : ["head"];
+        for (const side of sides) {
+            const key = `${i}-${side}`;
+            const target = el("div");
+            panes.append(el("div", { className: "pane" }, el("h3", { textContent: side === "base" ? "Before" : "After" }), target));
+            jobs.push({ key, side, preview, target });
+        }
+        card.append(panes);
+    }
+    main.append(card);
+});
+if (data.truncated) main.append(el("p", { className: "note", textContent: "More components changed than this page shows." }));
+
+// Each tree's files under its own URL prefix, so imports resolve within the same commit.
+const urls = {};
+const blobUrl = (side, file) => {
+    const key = `${side}:${file}`;
+    if (!(key in urls)) {
+        const b64 = data.trees[side].assets[file];
+        const type = file.endsWith(".svg") ? "image/svg+xml" : "application/octet-stream";
+        urls[key] = b64 === undefined ? null : URL.createObjectURL(new Blob([bytes(b64)], { type }));
+    }
+    return urls[key];
+};
+const fileOf = (side, url) => {
+    const prefix = `${ORIGIN}${side}/`;
+    if (!url.startsWith(prefix)) return null;
+    return decodeURIComponent(new URL(url).pathname).replace(/^\/[^/]+\//, "");
+};
+const source = (side, file) => {
+    const text = data.trees[side].files[file];
+    if (text === undefined) return null;
+    // The browser interpreter fetches images from the URL in the source; point them at the inlined bytes.
+    const dir = file.includes("/") ? file.slice(0, file.lastIndexOf("/") + 1) : "";
+    return text.replace(/@image-url\(\s*"([^"]*)"/g, (whole, ref) => {
+        if (/^[a-z]+:/i.test(ref)) return whole;
+        const resolved = new URL(ref, `${ORIGIN}${side}/${dir}`).href;
+        const url = blobUrl(side, fileOf(side, resolved));
+        return url ? `@image-url("${url}"` : whole;
+    });
+};
+
+function showSnapshot(job, why) {
+    const snapshot = data.snapshots[job.key];
+    const pre = el("pre", { className: "error", textContent: why });
+    pre.dataset.key = job.key;
+    job.target.append(pre);
+    if (snapshot) {
+        job.target.append(el("p", { className: "note", textContent: "Snapshot taken when the page was built:" }),
+            el("img", { className: "snapshot", src: snapshot, alt: `${job.preview.component}, ${job.side === "base" ? "before" : "after"}` }));
+    }
+}
+
+let slint;
+try {
+    if (data.interpreterUrl) {
+        say(`Loading the Slint interpreter from ${new URL(data.interpreterUrl).host}…`);
+        slint = await import(`${data.interpreterUrl}/slint_wasm_interpreter.js`);
+        await slint.default({ module_or_path: `${data.interpreterUrl}/slint_wasm_interpreter_bg.wasm` });
+    } else {
+        const glue = new TextDecoder().decode(bytes(document.getElementById("glue").textContent.trim()));
+        slint = await import(URL.createObjectURL(new Blob([glue], { type: "text/javascript" })));
+        say("Decompressing the interpreter…");
+        const gz = bytes(document.getElementById("wasm").textContent.trim());
+        const wasm = await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+        say("Compiling the interpreter…");
+        await slint.default({ module_or_path: await WebAssembly.compile(wasm) });
+    }
+} catch (e) {
+    say(`The live preview can't run here: ${e}. Showing snapshots instead.`);
+    for (const job of jobs) showSnapshot(job, "");
+    window.__slintPreview = { done: true, live: false };
+    throw e;
+}
+
+say("Compiling the components…");
+const running = [];
+for (const job of jobs) {
+    const { side, preview } = job;
+    try {
+        const wrapper = `import { ${preview.component} } from "${preview.file}";\nexport component SlintPreview__ inherits ${preview.component} {}\n`;
+        const project = data.trees[side].files["slint-project.json"] !== undefined ? `${ORIGIN}${side}/slint-project.json` : null;
+        const result = await slint.compile_from_string_with_style(
+            wrapper,
+            `${ORIGIN}${side}/__slint_preview__.slint`,
+            "",
+            async (url) => { const file = fileOf(side, url); return file === null ? null : source(side, file); },
+            async (url) => { const file = fileOf(side, url); const b = file && data.trees[side].assets[file]; if (!b) throw new Error(`${url} is not in the page`); return bytes(b); },
+            null,
+            project,
+        );
+        if (result.error_string !== "" || !result.component) {
+            showSnapshot(job, result.error_string || "No component to show.");
+            continue;
+        }
+        const canvas = el("canvas", { id: `canvas-${job.key}`, tabIndex: 0 });
+        canvas.dataset.key = job.key;
+        job.target.append(canvas);
+        running.push(result.component.create(canvas.id));
+    } catch (e) {
+        showSnapshot(job, String(e));
+    }
+}
+slint.run_event_loop();
+const instances = await Promise.all(running);
+await Promise.all(instances.map((instance) => instance.show()));
+say(`${instances.length} of ${jobs.length} rendered. They're live: hover, click and type into them.`);
+window.__slintPreview = { done: true, live: true };
+</script>
+</body>
+</html>

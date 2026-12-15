@@ -1,0 +1,13 @@
+export component FancyButton inherits Rectangle {
+    in property <string> text: "Click me";
+    width: 160px;
+    height: 48px;
+    border-radius: 8px;
+    background: touch.pressed ? #1e40af : touch.has-hover ? #2563eb : #3b82f6;
+    touch := TouchArea {}
+    Text {
+        text: root.text;
+        color: white;
+        font-size: 16px;
+    }
+}
